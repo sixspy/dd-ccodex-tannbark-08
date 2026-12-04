@@ -3,6 +3,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from backend import policy
+
 TAN_PROCESS_STEPS = [
     {"step": 1, "name": "生皮分选", "desc": "按原皮瑕疵与规格分档，登记头数与毛面积。"},
     {"step": 2, "name": "清水浸水", "desc": "控制水温与时间，使原皮充分回水。"},
@@ -110,6 +112,7 @@ def handbook() -> dict[str, Any]:
         "vat_temps": VAT_TEMP_PROFILE,
         "thickness_uses": THICKNESS_BY_USE,
         "customers": CUSTOMER_SEGMENTS,
+        "handover_tannbark08": TANNBARK08_HANDOVER,
     }
 
 
@@ -136,3 +139,123 @@ for i in range(1, 41):
 
 def glossary() -> list[dict[str, str]]:
     return LONG_GLOSSARY
+
+
+# ===========================================================================
+# tannbark-08 交班交接簿：事故另抄 + 争用键「试样标批闸」+ 取舍段
+# + 甲/乙/争用三栏对照（分栏承载，禁止混口径）+ 三口令逐字补记
+# ===========================================================================
+TANNBARK08_HANDOVER: dict[str, Any] = {
+    "id": policy.TB_F08_ID,
+    "title": "交班口述笔录 · 工段长对讲机叮嘱：辛班试样色卡被色库页标成量产正式批",
+    "source": "鞣制大厅对讲机交班笔录（编号 tannbark-08）",
+    "shift": "辛班",
+    "incident_phrase": policy.TB_F08_INCIDENT_PHRASE,
+    "incident_full_phrase": policy.TB_F08_INCIDENT_FULL_PHRASE,
+    "main_chain": policy.TB_F08_MAIN_CHAIN,
+    "lock_key": policy.TB_F08_LOCK_KIND,
+    "chosen_path": policy.TB_F08_WRITE_PATH,
+    "chosen_path_name": "甲 · 试样态核验与量产标记写入同一数据库事务落库",
+    "rejected_path": "乙 · 影子标批匣暂存（正式量产栏升正前零改，确认后原子升正）；仅存对照口令，本班禁止两路并用",
+    "correctness": policy.TB_F08_CORRECTNESS,
+    "tradeoff": {
+        "decision": "择甲",
+        "why": (
+            "工单要求落库边界必须可断言：甲把试样态核验闸与量产标记写入锁进同一事务，"
+            "核验不过或量产主键被试样角标占用即 rollback，color_production_ledger 正式栏零新增、"
+            "试样标批闸锁行无残留，COUNT 前后可直接断言；乙的影子标批匣会引入第二写区与升正迁移，"
+            "与『须择甲或乙其一、禁止两路并用』冲突，故乙只在对照栏保留口令与文字。"
+        ),
+        "forbidden": (
+            "禁止甲乙两路并用；禁止只改角标交差（试样角标禁止写入量产主键列）；"
+            "禁止只改一处救齐三红；写口假绿（色库页）与对账假绿（总览反连）不得同构；"
+            "本班独核，不得借 tannbark-02 榨水干燥或母题封存配方/厚度检夹具代过。"
+        ),
+    },
+    "commands": [
+        {
+            "slot": "试样态核验闸",
+            "command": policy.SWATCH_STATE_GATE_COMMAND,
+            "column": "甲栏（采用）",
+            "say": "辛班试样色卡先落通过的试样态核验记录，核验闸才放行量产标记写口。",
+        },
+        {
+            "slot": "量产标记写口",
+            "command": policy.COLOR_LIB_LABEL_COMMAND,
+            "column": "甲栏（采用）",
+            "say": "同一事务内取试样标批闸、过核验闸、校验量产主键独立后写入色库台账正式量产栏，失败整体回滚。",
+        },
+        {
+            "slot": "影子标批匣",
+            "command": policy.SHADOW_LABEL_BOX_COMMAND,
+            "column": "乙栏（未采用 · 仅对照）",
+            "say": "乙路径口令：标批请求先进影子标批匣暂存，正式量产栏升正前零改，确认后原子升正；本班不启用、无对应写表。",
+        },
+        {
+            "slot": "试样标批闸锁",
+            "command": policy.LABEL_GATE_LOCK_COMMAND,
+            "column": "争用段",
+            "say": "互斥名逐字「试样标批闸」，落 mutex_locks.kind，ref_id=试样色卡 id；并发双请求恰一成一败，双成须红。",
+        },
+    ],
+    # 对照栏：甲 / 乙 / 争用段 必须分栏承载，逐行对照、不得混口径
+    "comparison": [
+        {
+            "item": "红测症状分栏（甲测/乙测/争用测各管一面，不得同构、不得互借口径）",
+            "jia": (
+                "甲测 tests/tb_f08_swatch_label.py 锁定落库边界：事故现象逐字口径「试样行仍写量产标记」"
+                "必须被掐死——辛班未核验试样调 /api/color/ledger/labels 即 400 RuleError（点明试样态核验），"
+                "甲事务回滚，color_production_ledger 正式栏 COUNT 前后均为 0，mutex_locks 无「试样标批闸」残行，"
+                "试样行 verified 仍为 0、角标仍为「试样·辛班」。"
+            ),
+            "yi": (
+                "乙测 tests/tb_f08_mirage_swatch.py 锁定页面假象：事故现象逐字口径「色库页把试样刷成量产假绿」"
+                "必须被掐死——/api/color/library/board 对未核验夹具行返回 production=false、green=false、"
+                "tag_class=bad、label_state=试样未核验·禁标量产；colorlib.js 绿标 :class 绑定 row.tag_class、"
+                "标量产按钮 :disabled 绑定 selected.writable；刷新不翻绿。"
+            ),
+            "race": (
+                "争用测 tests/tb_f08_race_label.py + 根脚本 race_tb_f08_label.py 锁定争用段："
+                "「试样标批闸双成须红」——两独立连接并发 acquire 同一 (试样标批闸, swatch_id) 恰一成一败；"
+                "HTTP 锁端点串行第二持有者 400；脚本端到端实跑输出 RESULT=GREEN，双成时 RESULT=RED 退出 1。"
+            ),
+        },
+        {
+            "item": "写路径定稿（择甲，禁止两路并用）",
+            "jia": "甲：试样态核验闸校验与量产标记写入同一数据库事务，一次 commit；本班唯一写路径。",
+            "yi": "乙：影子标批匣暂存标批请求，正式量产栏升正前零改，确认后原子升正；仅留口令对照，代码无影子写路径。",
+            "race": "争用段另起：互斥名「试样标批闸」，ref_id=试样色卡 id，与写路径选型不混用。",
+        },
+        {
+            "item": "辛班未核验试样时行为",
+            "jia": "核验闸不过 → 事务失败回滚，标量产写口拒写（HTTP 400 RuleError），正式量产栏零新增、锁行回滚。",
+            "yi": "请求只进影子标批匣，正式量产栏不增行，待试样态核验与人工确认后原子升正。",
+            "race": "核验落账与量产标记写入争抢同一把试样标批闸，并发双成必须裁决出唯一胜方。",
+        },
+        {
+            "item": "试样角标 / 量产主键边界",
+            "jia": "prod_label_code 必须是独立量产编号；等于试样色卡号 SW-F08-XIN-08 或角标「试样·辛班」一律拒写回滚。",
+            "yi": "影子匣内保留试样角标用于比对，升正迁移时重新生成量产主键，角标不进入量产主键列。",
+            "race": "锁表 (kind,ref_id) 唯一约束 + UPSERT 裁决，mutex_locks 仅留胜者一行。",
+        },
+        {
+            "item": "假绿防护与对账",
+            "jia": "色库页量产绿标只由正式量产栏行同源派生；总览 reconcile 把正式行与试样/核验逐行反连，脏行即红灯，与页面绿标不同构。",
+            "yi": "影子匣/待升正状态不得把试样刷成量产假绿；影子与正式分账计数，迁移原子可核对。",
+            "race": "锁持有可经 GET /api/color/label-gate/locks 与 /api/mutex/locks 核查。",
+        },
+    ],
+    "acceptance_order": ["色库页起手", "再核试样页", "鞣槽页", "总览页", "干燥页"],
+    "five_pages": [
+        {"page": "色库页", "artifact": "frontend/js/views/colorlib.js", "role": "事故页面起手核对（假绿防护主面）"},
+        {"page": "试样页", "artifact": "frontend/js/views/swatch.js", "role": "再核辛班试样态核验与角标"},
+        {"page": "鞣槽页", "artifact": "frontend/js/views/batches.js", "role": "辛班试样鞣制场次 TAN-F08-XIN-08 来源链"},
+        {"page": "总览页", "artifact": "frontend/js/views/dashboard.js", "role": "色库对账面板（独立反连）"},
+        {"page": "干燥页", "artifact": "frontend/js/views/dry.js", "role": "干燥工序跨页核对（色卡判色以干燥后样片为准）"},
+    ],
+    "red_tests": [
+        {"file": "tests/tb_f08_swatch_label.py", "label": "失败测甲", "anchor": "试样行仍写量产标记"},
+        {"file": "tests/tb_f08_mirage_swatch.py", "label": "失败测乙面", "anchor": "色库页把试样刷成量产假绿"},
+        {"file": "tests/tb_f08_race_label.py", "label": "争用失败测", "anchor": "试样标批闸双成须红"},
+    ],
+}

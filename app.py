@@ -13,18 +13,22 @@ from pydantic import BaseModel, Field
 from backend import (
     bath_temp_stub,
     bin_flow,
+    color_ledger_flow,
     cut_ship_flow,
     domain_ref,
     gauge_flow,
     hide_flow,
     identity,
+    label_gate_lock,
     liquor_seal_flow,
     mutex,
     ph_stub,
     pickle_flow,
     policy,
     store,
+    swatch_flow,
     tan_batch_flow,
+    tb_f08_fixture,
 )
 from backend.store import bootstrap
 
@@ -145,6 +149,35 @@ class CutOrderBody(BaseModel):
     ship_to: str = ""
 
 
+# ===== tannbark-08 · 试样色卡 / 色库台账量产栏 / 试样标批闸 =====
+class SwatchCreateBody(BaseModel):
+    swatch_code: str
+    color_code: str
+    color_name: str
+    shift: str = "辛班"
+    source_batch_code: str = ""
+    corner_badge: str = "试样"
+    note: str = ""
+
+
+class SwatchVerifyBody(BaseModel):
+    check_code: str
+    check_result: str = "通过"
+    memo: str = ""
+
+
+class ColorLabelBody(BaseModel):
+    prod_label_code: str
+    swatch_id: int
+    label_mark: str = "量产正式批"
+    note: str = ""
+
+
+class LabelLockBody(BaseModel):
+    ref_id: int
+    holder: str = ""
+
+
 @app.get("/api/health")
 def health():
     s = store.stats(conn())
@@ -163,6 +196,7 @@ def meta():
         "invariants": [
             "未封存鞣液配方禁止开正式鞣制结批",
             "未合格厚度检禁止裁样发运扣面积",
+            "辛班试样色卡未过试样态核验禁止标量产正式批；试样角标禁止写入量产主键列（tannbark-08 · 甲同事务 · 试样标批闸）",
         ],
         "stats": store.stats(conn()),
     }
@@ -487,6 +521,157 @@ def api_temp_stub(authorization: str | None = Header(None), x_token: str | None 
 def api_locks(authorization: str | None = Header(None), x_token: str | None = Header(None)):
     _user(authorization, x_token)
     return {"ok": True, "items": mutex.list_locks(conn())}
+
+
+# ===========================================================================
+# tannbark-08 · 试样色卡服务 / 色库台账服务（甲路径）/ 试样标批闸 / 色库对账
+# ===========================================================================
+@app.get("/api/color/swatches")
+def api_color_swatches(
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+    shift: str | None = None,
+):
+    _user(authorization, x_token)
+    return {"ok": True, "items": swatch_flow.list_swatches(conn(), shift)}
+
+
+@app.post("/api/color/swatches")
+def api_color_swatch_create(
+    body: SwatchCreateBody,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    user = _user(authorization, x_token, write=True)
+    item = swatch_flow.create_swatch(conn(), user, **body.model_dump())
+    return {"ok": True, "item": item}
+
+
+@app.post("/api/color/swatches/{swatch_id}/verify")
+def api_color_swatch_verify(
+    swatch_id: int,
+    body: SwatchVerifyBody,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    user = _user(authorization, x_token, write=True)
+    data = swatch_flow.verify_sample_state(
+        conn(),
+        user,
+        swatch_id=swatch_id,
+        check_code=body.check_code,
+        check_result=body.check_result,
+        memo=body.memo,
+    )
+    return {"ok": True, **data}
+
+
+@app.get("/api/color/swatches/{swatch_id}/gate")
+def api_color_swatch_gate(
+    swatch_id: int,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    return {"ok": True, "gate": swatch_flow.sample_state_gate(conn(), swatch_id)}
+
+
+@app.get("/api/color/library/board")
+def api_color_library_board(
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    return {"ok": True, "items": color_ledger_flow.color_library_board(conn())}
+
+
+@app.get("/api/color/board")
+def api_color_board_alias(
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    return api_color_library_board(authorization, x_token)
+
+
+@app.get("/api/color/ledger/labels")
+def api_color_labels(
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+    swatch_id: int | None = None,
+):
+    _user(authorization, x_token)
+    return {"ok": True, "items": color_ledger_flow.list_labels(conn(), swatch_id)}
+
+
+@app.post("/api/color/ledger/labels")
+def api_color_label_create(
+    body: ColorLabelBody,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    user = _user(authorization, x_token, write=True)
+    item = color_ledger_flow.label_as_production(conn(), user, **body.model_dump())
+    return {"ok": True, "item": item}
+
+
+@app.get("/api/color/overview")
+def api_color_overview(
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    return {"ok": True, "data": color_ledger_flow.color_overview(conn())}
+
+
+@app.get("/api/color/label-gate/locks")
+def api_color_gate_locks(
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token)
+    return {"ok": True, "items": label_gate_lock.list_locks(conn())}
+
+
+@app.post("/api/color/label-gate/acquire")
+def api_color_gate_acquire(
+    body: LabelLockBody,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    user = _user(authorization, x_token, write=True)
+    holder = body.holder.strip() or user["username"]
+    # 争用端点使用独立短连接，使并发双请求在 SQLite 层真实互斥（而非共享连接串行）
+    lock_conn = store.connect(store.db_path())
+    try:
+        lock = label_gate_lock.acquire(lock_conn, body.ref_id, holder, commit=True)
+        return {"ok": True, "lock": lock}
+    finally:
+        lock_conn.close()
+
+
+@app.post("/api/color/label-gate/release")
+def api_color_gate_release(
+    body: LabelLockBody,
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    user = _user(authorization, x_token, write=True)
+    holder = body.holder.strip() or user["username"]
+    lock_conn = store.connect(store.db_path())
+    try:
+        label_gate_lock.release(lock_conn, body.ref_id, holder, commit=True)
+        return {"ok": True}
+    finally:
+        lock_conn.close()
+
+
+@app.post("/api/color/fixture/tannbark-08")
+def api_color_fixture_tannbark08(
+    authorization: str | None = Header(None),
+    x_token: str | None = Header(None),
+):
+    _user(authorization, x_token, write=True)
+    return {"ok": True, "fixture": tb_f08_fixture.ensure_incident(conn())}
 
 
 @app.get("/api/handbook")

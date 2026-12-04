@@ -72,5 +72,24 @@ const BarkApi = (() => {
     stubsTemp: (vatCode) =>
       req("/api/stubs/bath-temp" + (vatCode ? `?vat_code=${encodeURIComponent(vatCode)}` : "")),
     handbook: () => req("/api/handbook"),
+    // ===== tannbark-08 试样色卡 → 色库台账量产栏（甲路径 · 试样标批闸）=====
+    colorSwatches: (shift) =>
+      req("/api/color/swatches" + (shift ? `?shift=${encodeURIComponent(shift)}` : "")),
+    colorSwatchCreate: (body) => req("/api/color/swatches", { method: "POST", body: JSON.stringify(body) }),
+    colorSwatchVerify: (id, body) =>
+      req(`/api/color/swatches/${id}/verify`, { method: "POST", body: JSON.stringify(body) }),
+    colorSwatchGate: (id) => req(`/api/color/swatches/${id}/gate`),
+    colorBoard: () => req("/api/color/library/board"),
+    colorLabels: (swatchId) =>
+      req("/api/color/ledger/labels" + (swatchId ? `?swatch_id=${encodeURIComponent(swatchId)}` : "")),
+    colorLabel: (body) => req("/api/color/ledger/labels", { method: "POST", body: JSON.stringify(body) }),
+    colorOverview: () => req("/api/color/overview"),
+    colorGateLocks: () => req("/api/color/label-gate/locks"),
+    colorGateAcquire: (body) =>
+      req("/api/color/label-gate/acquire", { method: "POST", body: JSON.stringify(body) }),
+    colorGateRelease: (body) =>
+      req("/api/color/label-gate/release", { method: "POST", body: JSON.stringify(body) }),
+    colorFixtureTannbark08: () =>
+      req("/api/color/fixture/tannbark-08", { method: "POST", body: JSON.stringify({}) }),
   };
 })();

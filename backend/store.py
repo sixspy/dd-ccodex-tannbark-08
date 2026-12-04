@@ -220,6 +220,60 @@ CREATE TABLE IF NOT EXISTS meta_flags (
   key TEXT PRIMARY KEY,
   value TEXT NOT NULL
 );
+
+-- ===== tannbark-08：辛班试样色卡（试样态核验）→ 色库台账正式量产栏（甲路径同事务）=====
+-- 试样色卡服务主表：角标 corner_badge 只作试样页/色库页角标展示，
+-- 禁止写入色库台账量产主键列 prod_label_code。
+CREATE TABLE IF NOT EXISTS sample_swatches (
+  id INTEGER PRIMARY KEY,
+  swatch_code TEXT NOT NULL UNIQUE,
+  color_code TEXT NOT NULL DEFAULT '',
+  color_name TEXT NOT NULL DEFAULT '',
+  shift TEXT NOT NULL DEFAULT '辛班',
+  source_batch_code TEXT NOT NULL DEFAULT '',
+  corner_badge TEXT NOT NULL DEFAULT '试样',
+  sample_state TEXT NOT NULL DEFAULT '试样待核',
+  verified INTEGER NOT NULL DEFAULT 0,
+  verified_by TEXT NOT NULL DEFAULT '',
+  verified_at TEXT NOT NULL DEFAULT '',
+  verify_note TEXT NOT NULL DEFAULT '',
+  operator TEXT NOT NULL DEFAULT '',
+  note TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
+-- 试样态核验记录（试样色卡服务）：甲事务内的核验闸只认已落地的通过记录
+CREATE TABLE IF NOT EXISTS swatch_state_checks (
+  id INTEGER PRIMARY KEY,
+  check_code TEXT NOT NULL UNIQUE,
+  swatch_id INTEGER NOT NULL REFERENCES sample_swatches(id),
+  check_result TEXT NOT NULL DEFAULT '通过',
+  gate_command TEXT NOT NULL DEFAULT 'SWATCH-GATE-试样态核验',
+  checker TEXT NOT NULL DEFAULT '',
+  checked_at TEXT NOT NULL,
+  memo TEXT NOT NULL DEFAULT ''
+);
+
+-- 色库台账 · 正式量产栏（色库台账服务）：量产主键 prod_label_code 独立编号，
+-- 严禁等于试样色卡号 swatch_code 或试样角标 corner_badge。
+CREATE TABLE IF NOT EXISTS color_production_ledger (
+  id INTEGER PRIMARY KEY,
+  prod_label_code TEXT NOT NULL UNIQUE,
+  swatch_id INTEGER NOT NULL REFERENCES sample_swatches(id),
+  swatch_code TEXT NOT NULL DEFAULT '',
+  color_code TEXT NOT NULL DEFAULT '',
+  color_name TEXT NOT NULL DEFAULT '',
+  shift TEXT NOT NULL DEFAULT '辛班',
+  label_mark TEXT NOT NULL DEFAULT '量产正式批',
+  state_check_id INTEGER REFERENCES swatch_state_checks(id),
+  gate_command TEXT NOT NULL DEFAULT 'SWATCH-GATE-试样态核验',
+  label_command TEXT NOT NULL DEFAULT 'COLOR-LIB-量产标记',
+  write_path TEXT NOT NULL DEFAULT '甲·试样态核验与量产标记同事务',
+  operator TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '正式入账',
+  labeled_at TEXT NOT NULL,
+  note TEXT NOT NULL DEFAULT ''
+);
 """
 
 
@@ -288,6 +342,9 @@ def stats(conn: sqlite3.Connection) -> dict[str, Any]:
     sealed = conn.execute("SELECT COUNT(*) FROM liquor_recipes WHERE sealed=1").fetchone()[0]
     formal = conn.execute("SELECT COUNT(*) FROM tan_batches WHERE formal_close=1").fetchone()[0]
     pass_g = conn.execute("SELECT COUNT(*) FROM gauge_sessions WHERE pass_flag=1").fetchone()[0]
+    sample_swatches_n = cnt("sample_swatches")
+    state_checks_n = cnt("swatch_state_checks")
+    production_labels_n = cnt("color_production_ledger")
     return {
         "hide_lots": cnt("hide_lots"),
         "pools": cnt("pool_entries"),
@@ -300,4 +357,8 @@ def stats(conn: sqlite3.Connection) -> dict[str, Any]:
         "passed_gauge": int(pass_g),
         "bins": cnt("leather_bins"),
         "cut_orders": cnt("cut_ship_orders"),
+        # tannbark-08 试样色卡 → 色库台账量产栏
+        "sample_swatches": sample_swatches_n,
+        "swatch_state_checks": state_checks_n,
+        "production_labels": production_labels_n,
     }
